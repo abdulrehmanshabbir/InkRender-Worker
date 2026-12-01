@@ -34,7 +34,8 @@ const r = createRequire(join(pkg, "package.json"))("@remotion/renderer");
 const m = JSON.parse(readFileSync(join(pkg, "manifest.json"), "utf8"));
 const c = m.chunks.find((x) => x.id === id);
 if (!c) { console.log(`::error::no chunk ${id} in this package`); process.exit(1); }
-const chromiumOptions = { gl: "angle" }, serveUrl = join(pkg, m.serveUrl);
+// chunk.gl / manifest.gl: "swangle" (SwiftShader) for chunks with 3D layers on GPU-less runners
+const chromiumOptions = { gl: c.gl ?? m.gl ?? "angle" }, serveUrl = join(pkg, m.serveUrl);
 const CHUNKS = join(pkg, "out", "chunks"), SEGS = join(pkg, "out", "segments", id);
 mkdirSync(CHUNKS, { recursive: true });
 mkdirSync(SEGS, { recursive: true });
