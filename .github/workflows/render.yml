@@ -132,12 +132,8 @@ jobs:
           path: package
           run-id: ${{ inputs.from_run || github.run_id }}
           github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: chunk-*
-          path: chunks
-          merge-multiple: true
-          run-id: ${{ inputs.from_run || github.run_id }}
-          github-token: ${{ github.token }}
+      # every page of the run's artifacts (download-artifact reads only the first 100: films of 100+ chunks)
+      - name: Download the chunks
+        run: bash scripts/get-chunks.sh "${{ inputs.from_run || github.run_id }}"
       - name: Join, verify and save to Drive
         run: bash scripts/finish.sh
