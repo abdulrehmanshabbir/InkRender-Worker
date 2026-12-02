@@ -33,7 +33,7 @@ const BASE_MS = opt("--slow-ms", 8000);
 const SOFT_MS = m.slowMs ?? BASE_MS;
 const clock = (f) => { const s = Math.floor(f / fps); return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
 const chunkOf = (f) => m.chunks.find((c) => f >= c.from && f <= c.to);
-const glOf = (f) => chunkOf(f)?.gl ?? m.gl ?? "angle";
+const glOf = (f) => (m.glSpans ?? []).find((s) => f >= s.from && f <= s.to)?.gl ?? chunkOf(f)?.gl ?? m.gl ?? "angle";
 const limitOf = (f) => (glOf(f) === "angle" ? BASE_MS : SOFT_MS);
 
 // ── which frames: every shot (start, middle, end) + every overlay (entry, middle)

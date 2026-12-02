@@ -34,8 +34,11 @@ const r = createRequire(join(pkg, "package.json"))("@remotion/renderer");
 const m = JSON.parse(readFileSync(join(pkg, "manifest.json"), "utf8"));
 const c = m.chunks.find((x) => x.id === id);
 if (!c) { console.log(`::error::no chunk ${id} in this package`); process.exit(1); }
-// chunk.gl / manifest.gl: "swangle" (SwiftShader) for chunks with 3D layers on GPU-less runners
-const chromiumOptions = { gl: c.gl ?? m.gl ?? "angle" }, serveUrl = join(pkg, m.serveUrl);
+// GL backend: "swangle" (SwiftShader, WebGL without a GPU) where 3D layers draw — per stretch of frames
+// (manifest.glSpans: a chunk then renders those frames in segments of their own), per chunk (chunk.gl) or for the
+// whole film (manifest.gl); everything else keeps the fast default
+const baseGl = c.gl ?? m.gl ?? "angle", serveUrl = join(pkg, m.serveUrl);
+const spans = (m.glSpans ?? []).filter((s) => s.to >= c.from && s.from <= c.to);
 const CHUNKS = join(pkg, "out", "chunks"), SEGS = join(pkg, "out", "segments", id);
 mkdirSync(CHUNKS, { recursive: true });
 mkdirSync(SEGS, { recursive: true });
@@ -60,8 +63,20 @@ if (!run(FFMPEG, ["-hide_banner", "-encoders"]).out.includes("libsvtav1")) {
 
 // ── segments
 const total = c.to - c.from + 1;
-const segs = [];
-for (let a = c.from; a <= c.to; a += SEGMENT) segs.push([a, Math.min(c.to, a + SEGMENT - 1)]);
+const segs = [], segGl = [];
+{
+  // cut at every 3D stretch's edges, then into segments of at most SEGMENT frames (software GL ones shorter: a
+  // retried segment then costs little)
+  const edges = new Set([c.from, c.to + 1]);
+  for (const s of spans) { if (s.from > c.from) edges.add(s.from); if (s.to + 1 <= c.to) edges.add(s.to + 1); }
+  const pts = [...edges].sort((x, y) => x - y);
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const from = pts[i], to = pts[i + 1] - 1;
+    const gl = spans.find((s) => from <= s.to && to >= s.from)?.gl ?? baseGl;
+    const len = gl === "angle" ? SEGMENT : Math.min(SEGMENT, 300);
+    for (let a = from; a <= to; a += len) { segs.push([a, Math.min(to, a + len - 1)]); segGl.push(gl); }
+  }
+}
 const av1File = (i) => join(SEGS, `${String(i).padStart(3, "0")}.mp4`);
 const midFile = (i) => join(SEGS, `${String(i).padStart(3, "0")}.h264.mp4`);
 const t0 = Date.now();
@@ -73,6 +88,7 @@ const report = (extra = "") => {
 };
 
 const renderSegment = async (i, [a, b], conc) => {
+  const chromiumOptions = { gl: segGl[i] };
   const browser = await r.openBrowser("chrome", {
     ...(process.env.CHROME ? { browserExecutable: process.env.CHROME, chromeMode: "chrome-for-testing" } : {}),
     chromiumOptions,
