@@ -3,7 +3,7 @@
  * Render one chunk of a film-packer package straight to AV1, so that a stall can't sink it.
  *
  *   node render-chunk.mjs <package dir> <chunk id> [--segment 900] [--concurrency 4]
- *   env: AV1_KBPS (780), AV1_PRESET (7), FFMPEG / FFPROBE (system ffmpeg with libsvtav1)
+ *   env: AV1_KBPS (780; a package's manifest.render.av1Kbps wins), AV1_PRESET (7), FFMPEG / FFPROBE (system ffmpeg with libsvtav1)
  *
  * The chunk is rendered in short segments, each in a fresh browser (nothing builds up over thousands of
  * frames), with a 3-minute limit per frame instead of Remotion's 28 s. Each segment is rendered to a
@@ -26,12 +26,13 @@ const opt = (n, d) => { const i = rest.indexOf(n); return i >= 0 ? Number(rest[i
 const SEGMENT = opt("--segment", 900);
 const CONC = opt("--concurrency", 4);
 const FRAME_TIMEOUT_MS = 180000;
-const KBPS = Number(process.env.AV1_KBPS || 780);
 const PRESET = Number(process.env.AV1_PRESET || 7);
 const FFMPEG = process.env.FFMPEG || "ffmpeg", FFPROBE = process.env.FFPROBE || "ffprobe";
 
 const r = createRequire(join(pkg, "package.json"))("@remotion/renderer");
 const m = JSON.parse(readFileSync(join(pkg, "manifest.json"), "utf8"));
+// the package may ask for its own bitrate (film-packer --av1-kbps), else the workflow's AV1_KBPS
+const KBPS = Number(m.render?.av1Kbps || process.env.AV1_KBPS || 780);
 const c = m.chunks.find((x) => x.id === id);
 if (!c) { console.log(`::error::no chunk ${id} in this package`); process.exit(1); }
 // GL backend: "swangle" (SwiftShader, WebGL without a GPU) where 3D layers draw — per stretch of frames
