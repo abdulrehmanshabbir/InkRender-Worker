@@ -25,6 +25,11 @@ on:
         required: false
         type: string
         default: ""
+      patch:
+        description: 'With from_run: render only these chunks again (on this run''s code), reusing that run''s package and its finished chunks for the join'
+        required: false
+        type: string
+        default: ""
 
 permissions:
   id-token: write   # the OIDC token is how runners prove themselves to Inkrender
@@ -84,7 +89,8 @@ jobs:
 
   chunk:
     name: Chunk ${{ matrix.chunk }}
-    if: inputs.from_run == ''
+    # a full run (after Preflight), or a patch run: only the chunks that failed, on the latest code
+    if: ${{ !cancelled() && ((inputs.from_run == '' && needs.preflight.result == 'success') || (inputs.from_run != '' && inputs.patch == 'true')) }}
     needs: [prepare, preflight]
     runs-on: ubuntu-latest
     timeout-minutes: 300
@@ -102,6 +108,8 @@ jobs:
         with:
           name: package
           path: package
+          run-id: ${{ inputs.from_run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Render chunk ${{ matrix.chunk }}
         run: bash scripts/chunk.sh "${{ matrix.chunk }}"
       - uses: actions/upload-artifact@v4
@@ -114,7 +122,7 @@ jobs:
   finish:
     name: Join and save
     needs: chunk
-    if: ${{ !cancelled() && (inputs.from_run != '' || needs.chunk.result == 'success') }}
+    if: ${{ !cancelled() && ((inputs.from_run != '' && inputs.patch != 'true') || needs.chunk.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -133,7 +141,10 @@ jobs:
           run-id: ${{ inputs.from_run || github.run_id }}
           github-token: ${{ github.token }}
       # every page of the run's artifacts (download-artifact reads only the first 100: films of 100+ chunks)
+      # a patch run: the earlier run's chunks first, then this run's (they replace the ones it rendered again)
       - name: Download the chunks
-        run: bash scripts/get-chunks.sh "${{ inputs.from_run || github.run_id }}"
+        run: |
+          if [ -n "${{ inputs.from_run }}" ]; then bash scripts/get-chunks.sh "${{ inputs.from_run }}"; fi
+          if [ -z "${{ inputs.from_run }}" ] || [ "${{ inputs.patch }}" = "true" ]; then bash scripts/get-chunks.sh "${{ github.run_id }}"; fi
       - name: Join, verify and save to Drive
         run: bash scripts/finish.sh

@@ -9,7 +9,7 @@
  * frames), with a 3-minute limit per frame instead of Remotion's 28 s. Each segment is rendered to a
  * temporary high-quality H.264 file, then encoded to AV1 in the background while the next segment
  * renders (10-bit, SVT-AV1, VBR at AV1_KBPS, visual-quality tuning, a keyframe every 10 s), and the
- * temporary file is deleted. A segment that fails is retried on its own with less parallelism. The AV1
+ * temporary file is deleted (only once the AV1 copy decodes). A segment that fails is retried on its own with less parallelism. The AV1
  * segments are joined without re-encoding into out/chunks/<id>.mp4, which is checked (codec, size, frame
  * rate, exact frame count) and fully decoded once, and <id>.ok.json is written. Progress lines keep
  * render.mjs's format ("chunk 03  42% · … · 7.1 fps") for the runner's progress reporting.
@@ -116,11 +116,20 @@ const renderSegment = async (i, [a, b], conc) => {
   }
 };
 
-// AV1 encoding of finished segments, one at a time, in the background while rendering continues
-const encodeSegment = (i, [a, b]) => new Promise((res, rej) => {
+// AV1 encoding of finished segments, one at a time, in the background while rendering continues.
+// Every encode is fully decoded before it is kept: SVT-AV1 can write a stream that dav1d refuses ("Invalid data
+// found when processing input") for some content, and the same input fails the same way every time. A segment that
+// does not decode is encoded again with the next settings (a neighbouring preset); the H.264 render stays
+// until one of them decodes.
+const ENCODES = [
+  { preset: PRESET, pix: "yuv420p10le", why: "" },
+  { preset: Math.max(0, PRESET - 1), pix: "yuv420p10le", why: `preset ${Math.max(0, PRESET - 1)}` },
+  { preset: Math.min(13, PRESET + 1), pix: "yuv420p10le", why: `preset ${Math.min(13, PRESET + 1)}` },
+];   // all 10-bit: chunks are joined without re-encoding, so every segment keeps the same format
+const encodeSegment = (i, [a, b], e = ENCODES[0]) => new Promise((res, rej) => {
   const tmp = `${av1File(i)}.part.mp4`;
   const p = spawn(FFMPEG, ["-hide_banner", "-v", "error", "-y", "-i", midFile(i), "-an",
-    "-c:v", "libsvtav1", "-preset", String(PRESET), "-b:v", `${KBPS}k`, "-g", "300", "-pix_fmt", "yuv420p10le",
+    "-c:v", "libsvtav1", "-preset", String(e.preset), "-b:v", `${KBPS}k`, "-g", "300", "-pix_fmt", e.pix,
     "-svtav1-params", "tune=0", tmp], { stdio: ["ignore", "ignore", "pipe"] });
   let err = "";
   p.stderr.on("data", (d) => { err += d; });
@@ -129,6 +138,8 @@ const encodeSegment = (i, [a, b]) => new Promise((res, rej) => {
     const f = frameCount(tmp);
     if (f.error || f.codec_name !== "av1" || Number(f.nb_read_packets) !== b - a + 1)
       return rej(new Error(`AV1 segment check failed: ${f.error || `${f.codec_name}, ${f.nb_read_packets} frames`}`));
+    const d = run(FFMPEG, ["-hide_banner", "-v", "error", "-i", tmp, "-f", "null", "-"]);   // decode every frame once
+    if (!d.ok || d.err) { rmSync(tmp, { force: true }); return rej(new Error(`AV1 segment does not decode: ${(d.err || "ffmpeg failed").split("\n")[0]}`)); }
     renameSync(tmp, av1File(i));
     rmSync(midFile(i), { force: true });
     res();
@@ -137,12 +148,12 @@ const encodeSegment = (i, [a, b]) => new Promise((res, rej) => {
 let encoding = Promise.resolve();
 const queueEncode = (i, seg) => {
   encoding = encoding.then(async () => {
-    try {
-      await encodeSegment(i, seg);
-    } catch (e) {
-      console.log(`\n✘ chunk ${id} segment ${i + 1}: ${e.message}; encoding once more`);
-      await encodeSegment(i, seg);
+    let last;
+    for (const [n, e] of ENCODES.entries()) {
+      try { await encodeSegment(i, seg, e); last = null; break; }
+      catch (err) { last = err; console.log(`\n✘ chunk ${id} segment ${i + 1}: ${err.message}; ${n + 1 < ENCODES.length ? `encoding again (${ENCODES[n + 1].why})` : "no settings left"}`); }
     }
+    if (last) throw last;
     encoded += seg[1] - seg[0] + 1;
     report(`segment ${Math.min(i + 2, segs.length)}/${segs.length}`);
   });
