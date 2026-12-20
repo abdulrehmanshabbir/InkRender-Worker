@@ -14,7 +14,7 @@ The GitHub Actions render farm behind **Inkrender**. It is started only by Inkre
    single chunk renders. The error names the chunk, scene, shot, time and the error itself.
 3. **Chunk NN** (one runner per chunk, 20 at a time): `scripts/render-chunk.mjs` renders the chunk in
    900-frame segments, each in a fresh browser, with a 3-minute limit per frame instead of Remotion's
-   28 s. Each segment is encoded **straight to AV1** (SVT-AV1, 10-bit, VBR ~780 kbit/s, visual-quality
+   28 s. Each segment is encoded **straight to AV1** (SVT-AV1, 10-bit, constant quality CRF 32 with the old bitrate as a ceiling, visual-quality
    tuning) in the background while the next segment renders, so there is no separate compression step.
    A failed segment is retried on its own with less parallelism (4 → 2 → 1). The AV1 segments are
    joined without re-encoding and checked (codec, frame count, size, frame rate, one full decode).
