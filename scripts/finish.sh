@@ -37,7 +37,34 @@ for cid in $(jq -r '.chunks[].id' manifest.json); do
   [ "$got" = "av1,$want" ] || { echo "::error::chunk $cid is $got, expected av1,$want"; exit 1; }
   echo "file '$PKG/$f'" >> "$RUNNER_TEMP/chunks.txt"
 done
-ffmpeg -hide_banner -v error -y -f concat -safe 0 -i "$RUNNER_TEMP/chunks.txt" -i "$(jq -r .audio manifest.json)" \
+# The soundtrack: the package's own (Opus, copied as it is), or for cloud-audio packages the chunks' sound slices,
+# stitched sample for sample (PCM), checked against the film's length, mastered (two-pass EBU R128 loudnorm) and
+# encoded to Opus once.
+AUDIO="$(jq -r .audio manifest.json)"
+if [ "$(jq -r '.audioMode // "file"' manifest.json)" = cloud ]; then
+  echo "::group::Stitch and master the soundtrack"
+  : > "$RUNNER_TEMP/sound.txt"
+  for cid in $(jq -r '.chunks[].id' manifest.json); do
+    w="out/chunks/$cid.wav"; ok="out/chunks/$cid.ok.json"
+    [ -f "$w" ] || { echo "::error::chunk $cid has no sound"; exit 1; }
+    [ "$(sha256sum "$w" | cut -d' ' -f1)" = "$(jq -r .audio.sha256 "$ok")" ] || { echo "::error::the sound of chunk $cid changed after it was verified"; exit 1; }
+    echo "file '$PKG/$w'" >> "$RUNNER_TEMP/sound.txt"
+  done
+  ffmpeg -hide_banner -v error -y -f concat -safe 0 -i "$RUNNER_TEMP/sound.txt" -c:a pcm_s16le -ar 48000 "$RUNNER_TEMP/mix.wav"
+  SECS=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$RUNNER_TEMP/mix.wav")
+  WANT=$(jq -r '.durationInFrames / .fps' manifest.json)
+  awk -v a="$SECS" -v b="$WANT" 'BEGIN { d = a - b; if (d < 0) d = -d; exit !(d < 0.2) }' || { echo "::error::the soundtrack is $SECS s, the film $WANT s"; exit 1; }
+  LUFS=$(jq -r '.loudness.lufs // -14' manifest.json); TP=$(jq -r '.loudness.truePeak // -1.5' manifest.json); KBPS=$(jq -r '.loudness.kbps // 160' manifest.json)
+  M=$(ffmpeg -hide_banner -i "$RUNNER_TEMP/mix.wav" -af "loudnorm=I=$LUFS:TP=$TP:LRA=11:print_format=json" -f null - 2>&1 | sed -n '/^{/,/^}/p')
+  g() { jq -r ".$1" <<< "$M"; }
+  ffmpeg -hide_banner -v error -y -i "$RUNNER_TEMP/mix.wav" \
+    -af "loudnorm=I=$LUFS:TP=$TP:LRA=11:measured_I=$(g input_i):measured_TP=$(g input_tp):measured_LRA=$(g input_lra):measured_thresh=$(g input_thresh):offset=$(g target_offset):linear=true" \
+    -ar 48000 -c:a libopus -b:a "${KBPS}k" -vbr on -application audio "$RUNNER_TEMP/mix.opus"
+  echo "soundtrack: $SECS s, $(g input_i) LUFS → $LUFS LUFS"
+  AUDIO="$RUNNER_TEMP/mix.opus"
+  echo "::endgroup::"
+fi
+ffmpeg -hide_banner -v error -y -f concat -safe 0 -i "$RUNNER_TEMP/chunks.txt" -i "$AUDIO" \
   -map 0:v -map 1:a -c copy -movflags +faststart "$FILM"
 FRAMES=$(ffprobe -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 "$FILM")
 [ "$FRAMES" = "$(jq -r .durationInFrames manifest.json)" ] || { echo "::error::the film has $FRAMES frames, expected $(jq -r .durationInFrames manifest.json)"; exit 1; }

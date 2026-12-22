@@ -185,6 +185,42 @@ for (let i = 0; i < segs.length; i++) {
   }
   queueEncode(i, segs[i]);
 }
+// ── sound (packages with manifest.audioMode "cloud"): this chunk's slice of the soundtrack, exactly frames
+// c.from–c.to, as PCM WAV. The picture is thrown away, so it is captured at 5% size (same samples, ~3x faster).
+// Join stitches the slices sample for sample, masters them and adds them to the film.
+let audio = null;
+if (m.audioMode === "cloud") {
+  const wav = join(CHUNKS, `${id}.wav`), want = total / m.fps;
+  let ok = false;
+  for (const [conc, gl] of [[CONC, baseGl], [Math.max(1, Math.floor(CONC / 2)), baseGl], [2, "swangle"]]) {
+    const browser = await r.openBrowser("chrome", {
+      ...(process.env.CHROME ? { browserExecutable: process.env.CHROME, chromeMode: "chrome-for-testing" } : {}),
+      chromiumOptions: { gl },
+    });
+    try {
+      const composition = await r.selectComposition({ serveUrl, id: m.composition, puppeteerInstance: browser, inputProps: {}, chromiumOptions: { gl } });
+      await r.renderMedia({
+        serveUrl, composition, puppeteerInstance: browser, chromiumOptions: { gl }, inputProps: {},
+        codec: "wav", imageFormat: "jpeg", jpegQuality: 1, scale: 0.05, concurrency: conc, overwrite: true,
+        timeoutInMilliseconds: FRAME_TIMEOUT_MS, frameRange: [c.from, c.to], outputLocation: wav,
+        onProgress: ({ progress }) => report(`sound ${Math.round(progress * 100)}%`),
+      });
+      const d = run(FFPROBE, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", wav]);
+      const got = Number(d.out.trim());
+      if (!d.ok || !(Math.abs(got - want) <= 1.5 / m.fps)) throw new Error(`sound is ${got} s, expected ${want.toFixed(3)} s`);
+      ok = true;
+      break;
+    } catch (e) {
+      console.log(`\n✘ chunk ${id} sound (concurrency ${conc}, ${gl}): ${String(e?.message ?? e).split("\n")[0].slice(0, 300)}`);
+      rmSync(wav, { force: true });
+    } finally {
+      await browser.close({ silent: true }).catch(() => {});
+    }
+  }
+  if (!ok) { console.log(`::error::chunk ${id}: its sound failed 3 times`); process.exit(1); }
+  audio = { file: `${id}.wav`, sha256: await sha256(wav) };
+}
+
 try {
   await encoding;
 } catch (e) {
@@ -212,6 +248,6 @@ if (problem || !decode.ok || decode.err) {
   console.log(`::error::chunk ${id}: ${problem || `decode error: ${decode.err.split("\n")[0]}`}`);
   process.exit(1);
 }
-writeFileSync(join(CHUNKS, `${id}.ok.json`), JSON.stringify({ chunk: id, frames: total, codec: "av1", sha256: await sha256(out), version: m.version, verified: new Date().toISOString() }, null, 1));
+writeFileSync(join(CHUNKS, `${id}.ok.json`), JSON.stringify({ chunk: id, frames: total, codec: "av1", sha256: await sha256(out), ...(audio ? { audio } : {}), version: m.version, verified: new Date().toISOString() }, null, 1));
 rmSync(SEGS, { recursive: true, force: true });
 console.log(`✔ chunk ${id} (${c.label}) rendered to AV1 and verified · ${total} frames in ${segs.length} segments · ${((Date.now() - t0) / 60000).toFixed(1)} min`);

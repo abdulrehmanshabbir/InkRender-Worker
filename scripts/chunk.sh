@@ -42,7 +42,9 @@ if [ "$status" -ne 0 ] || [ ! -f "out/chunks/$CHUNK.ok.json" ]; then
 fi
 
 mkdir -p "$GITHUB_WORKSPACE/result"
-tar -C out/chunks -cf "$RUNNER_TEMP/$CHUNK.tar" "$CHUNK.mp4" "$CHUNK.ok.json"
+files=("$CHUNK.mp4" "$CHUNK.ok.json")
+[ -f "out/chunks/$CHUNK.wav" ] && files+=("$CHUNK.wav")   # cloud-audio packages: this chunk's slice of the soundtrack
+tar -C out/chunks -cf "$RUNNER_TEMP/$CHUNK.tar" "${files[@]}"
 encrypt "$RUNNER_TEMP/$CHUNK.tar" "$GITHUB_WORKSPACE/result/chunk-$CHUNK.enc"
 rm -f "$RUNNER_TEMP/$CHUNK.tar"
 progress "{\"chunk\":\"$CHUNK\",\"state\":\"done\",\"pct\":100}"
